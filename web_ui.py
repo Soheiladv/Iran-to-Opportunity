@@ -22,7 +22,7 @@ import threading
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, quote
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = os.path.join(BASE, "output")
@@ -40,6 +40,32 @@ try:
     HAS_JOB_CRAWLER = True
 except Exception:
     HAS_JOB_CRAWLER = False
+
+try:
+    from db.services import (
+        DatabaseNotReadyError,
+        add_followup as db_add_followup,
+        complete_followup as db_complete_followup,
+        dashboard_metrics as db_dashboard_metrics,
+        get_session_factory_for_db,
+        list_applicants as db_list_applicants,
+        list_applications as db_list_applications,
+        list_followups as db_list_followups,
+        list_opportunities as db_list_opportunities,
+        list_sources as db_list_sources,
+        update_application_status as db_update_application_status,
+        get_opportunity_detail as db_get_opportunity_detail,
+        get_applicant_detail as db_get_applicant_detail,
+        list_sources_summary as db_list_sources_summary,
+    )
+    HAS_DB_UI = True
+except Exception:
+    DatabaseNotReadyError = RuntimeError
+    get_session_factory_for_db = None
+    db_dashboard_metrics = db_list_applicants = db_list_applications = db_list_followups = db_list_opportunities = None
+    db_update_application_status = db_complete_followup = db_add_followup = None
+    db_get_opportunity_detail = db_get_applicant_detail = db_list_sources_summary = None
+    HAS_DB_UI = False
 
 try:
     import education_crawler as _ec
@@ -545,235 +571,78 @@ def run_pipeline_background(track=None, countries=None):
 
 PAGE_STYLE = """
 :root{
-  --ink:#20302f; --paper:#f4f2ec; --panel:#ffffff; --line:#dcd8cc;
-  --teal:#2f5e59; --teal-deep:#1c3a37; --amber:#b3722c; --amber-soft:#f1e2cd;
-  --ok:#3d7a55; --err:#a8432f; --muted:#6f7a76;
-  --radius:10px;
+  --bg:#f6f8fb; --bg2:#eef2f7; --panel:#ffffff; --panel2:#fbfcfe;
+  --ink:#0f172a; --muted:#64748b; --line:#e5e9f2; --line2:#dbe3ee;
+  --brand:#2563eb; --brand2:#1d4ed8; --brand-soft:#e8f0ff;
+  --ok:#16a34a; --ok-bg:#ecfdf3; --warn:#d97706; --warn-bg:#fffbeb; --err:#dc2626; --err-bg:#fef2f2;
+  --sidebar:#0f172a; --sidebar2:#111c34; --sidebar-text:#dbe5f5;
+  --radius:14px; --shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,42,.04);
 }
 *{box-sizing:border-box}
-body{
-  margin:0; background:var(--paper); color:var(--ink);
-  font-family:"Vazirmatn","IRANSans",Tahoma,"Segoe UI",sans-serif;
-  direction:rtl; text-align:right; line-height:1.7;
-}
-a{color:var(--teal-deep)}
-header.top{
-  background:var(--teal-deep); color:#f4f2ec; padding:28px 32px;
-  display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:10px;
-}
-header.top h1{margin:0; font-size:1.4rem; font-weight:700}
-header.top span.sub{color:#c9d8d4; font-size:.92rem}
-main{max-width:920px; margin:0 auto; padding:28px 20px 60px}
-section{margin-bottom:34px}
-h2{font-size:1.05rem; color:var(--teal-deep); border-bottom:1px solid var(--line); padding-bottom:8px; margin-bottom:16px}
-.grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:14px}
-.card{
-  background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
-  padding:16px 18px;
-}
-.applicant .emoji{font-size:1.6rem}
-.applicant .name{font-weight:700; margin-top:4px}
-.applicant .meta{color:var(--muted); font-size:.85rem; margin-top:6px}
-ol.steps{list-style:none; margin:0; padding:0; counter-reset:step}
-ol.steps li{
-  counter-increment:step; position:relative; padding:10px 0 10px 0; padding-right:44px;
-  border-bottom:1px dashed var(--line);
-}
-ol.steps li:last-child{border-bottom:none}
-ol.steps li::before{
-  content:counter(step); position:absolute; right:0; top:8px;
-  width:28px; height:28px; border-radius:50%; background:var(--amber-soft);
-  color:var(--amber); font-weight:700; font-size:.85rem;
-  display:flex; align-items:center; justify-content:center;
-}
-.btn{
-  display:inline-block; background:var(--teal); color:#fff; border:none;
-  padding:10px 22px; border-radius:var(--radius); font-size:.95rem; cursor:pointer;
-  text-decoration:none;
-}
-.btn:hover{background:var(--teal-deep)}
-.btn[disabled]{background:#a8b3b0; cursor:not-allowed}
-#log{
-  background:var(--teal-deep); color:#e6efec; font-family:monospace; font-size:.85rem;
-  padding:14px 16px; border-radius:var(--radius); min-height:60px; white-space:pre-wrap;
-  max-height:320px; overflow-y:auto;
-}
-table.files{width:100%; border-collapse:collapse; font-size:.92rem}
-table.files td{padding:8px 6px; border-bottom:1px solid var(--line)}
-table.files th{padding:8px 6px; border-bottom:2px solid var(--line); text-align:right; color:var(--teal-deep)}
-table.files td.name a{text-decoration:none}
-table.files td.date{color:var(--muted); font-size:.82rem; white-space:nowrap}
-.empty{color:var(--muted); font-style:italic}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
-.badge{display:inline-block; font-size:.78rem; padding:2px 8px; border-radius:20px; margin-right:6px}
-.badge.ok{background:#e2efe6; color:var(--ok)}
-.badge.err{background:#f4e2dd; color:var(--err)}
-nav.tabs{display:flex; gap:6px; flex-wrap:wrap}
-nav.tabs a{
-  color:#c9d8d4; text-decoration:none; padding:6px 14px; border-radius:20px; font-size:.9rem;
-}
-nav.tabs a.active{background:rgba(255,255,255,.14); color:#fff}
-.warn{
-  background:#f4e2dd; border:1px solid #e0b3a6; color:var(--err); border-radius:var(--radius);
-  padding:14px 16px; margin-bottom:20px;
-}
-form.inline{display:grid; grid-template-columns:1fr 1fr; gap:10px 16px; margin-top:10px}
-form.inline label{display:flex; flex-direction:column; font-size:.85rem; color:var(--muted); gap:4px}
-form.inline input, form.inline select{
-  padding:8px 10px; border:1px solid var(--line); border-radius:6px; font-family:inherit; font-size:.95rem;
-  background:#fff; color:var(--ink);
-}
-form.inline .full{grid-column:1 / -1}
-.applicant-block{border:1px solid var(--line); border-radius:var(--radius); padding:16px 18px; margin-bottom:18px}
-.applicant-block h3{margin:0 0 4px; font-size:1rem}
-.hint{color:var(--muted); font-size:.82rem; margin-top:4px}
-
-/* ── انتخابگر مسیر: کاریابی / تحصیل ── */
-.track-switch{
-  display:inline-flex; background:#fff; border:1px solid var(--line);
-  border-radius:26px; padding:4px; gap:4px; margin-bottom:6px;
-}
-.track-switch a{
-  text-decoration:none; color:var(--muted); padding:8px 20px; border-radius:22px;
-  font-size:.92rem; font-weight:600; display:flex; align-items:center; gap:7px;
-}
-.track-switch a.active{background:var(--teal); color:#fff}
-.track-switch a:hover:not(.active){background:var(--amber-soft); color:var(--ink)}
-
-/* ── نوار پیشرفت ── */
-.pbar{height:10px; background:#e6e2d6; border-radius:6px; overflow:hidden; margin:12px 0}
-.pbar > span{display:block; height:100%; background:var(--teal); border-radius:6px; transition:width .35s ease}
-.pbar.edu > span{background:var(--amber)}
-.live-top{display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px}
-.live-nums{font-variant-numeric:tabular-nums; color:var(--muted); font-size:.88rem}
-.live-now{
-  background:var(--teal-deep); color:#e6efec; border-radius:var(--radius);
-  padding:12px 16px; font-family:monospace; font-size:.83rem; direction:ltr; text-align:left;
-  word-break:break-all;
-}
-.live-now .dim{color:#8fa8a3}
-.live-now .kw{color:var(--amber-soft)}
-.live-now .flag{color:#f0b8a8}
-
-/* ── جدول زندهٔ آدرس‌ها ── */
-table.live{width:100%; border-collapse:collapse; font-size:.84rem}
-table.live th{
-  padding:8px 6px; border-bottom:2px solid var(--line); text-align:right;
-  color:var(--teal-deep); font-weight:700; white-space:nowrap;
-}
-table.live td{padding:6px; border-bottom:1px solid #eeebe2; vertical-align:top}
-table.live td.idx{color:var(--muted); width:34px; font-variant-numeric:tabular-nums}
-table.live td.num{font-variant-numeric:tabular-nums; text-align:left; white-space:nowrap; width:60px}
-table.live td.ms{color:var(--muted); font-variant-numeric:tabular-nums; text-align:left; white-space:nowrap; width:70px}
-table.live td.kw{white-space:nowrap; color:var(--ink); font-weight:600; width:120px}
-table.live td.src{white-space:nowrap; color:var(--muted); width:150px}
-table.live td.url{direction:ltr; text-align:left; word-break:break-all; color:var(--teal)}
-table.live td.url a{color:var(--teal)}
-.scroll-y{max-height:420px; overflow-y:auto}
-.scroll-y table.live thead th{position:sticky; top:0; background:var(--paper); z-index:1}
-
-/* ── چک‌لیست ویزا ── */
-ul.check{list-style:none; margin:0; padding:0}
-ul.check li{
-  display:flex; align-items:flex-start; gap:10px; padding:9px 0;
-  border-bottom:1px dashed var(--line);
-}
-ul.check li:last-child{border-bottom:none}
-ul.check .box{
-  width:21px; height:21px; border:2px solid var(--line); border-radius:5px; flex:0 0 21px;
-  cursor:pointer; display:flex; align-items:center; justify-content:center;
-  font-size:.8rem; color:transparent; margin-top:3px; text-decoration:none; background:#fff;
-}
-ul.check .box:hover{border-color:var(--teal)}
-ul.check li.done .box{background:var(--ok); border-color:var(--ok); color:#fff}
-ul.check li.done .t{text-decoration:line-through; color:var(--muted)}
-ul.check .t{font-weight:600}
-ul.check .h{color:var(--muted); font-size:.8rem}
-ul.check .when{color:var(--ok); font-size:.78rem; white-space:nowrap}
-ul.check form{display:inline}
-.act-row{display:flex; align-items:flex-start; gap:10px; padding:10px 0; border-bottom:1px dashed var(--line)}
-.act-row:last-child{border-bottom:none}
-.act-row .cat{font-size:1.15rem; line-height:1.4}
-.act-row .ttl{font-weight:600}
-.act-row .dt{color:var(--muted); font-size:.79rem; margin-top:2px}
-.act-row .dt .late{color:var(--err); font-weight:700}
-.act-row.done .ttl{text-decoration:line-through; color:var(--muted)}
-.kv{display:flex; gap:6px; flex-wrap:wrap; margin-top:3px}
-.stat-row{display:flex; gap:20px; flex-wrap:wrap; margin:10px 0 4px}
-.stat-row .st{background:#fff; border:1px solid var(--line); border-radius:var(--radius); padding:10px 16px; min-width:96px}
-.stat-row .st b{display:block; font-size:1.35rem; color:var(--teal-deep); font-variant-numeric:tabular-nums}
-.stat-row .st span{font-size:.78rem; color:var(--muted)}
-
-/* ── سربرگ: دکمهٔ بازگشت ── */
-header.top .hd{display:flex; flex-direction:column; gap:3px; min-width:0}
-a.back{color:#9fb6b1; font-size:.85rem; text-decoration:none}
-a.back:hover{color:#fff; text-decoration:underline}
-header.top .hd h1{margin:0}
-
-/* ── هیروی داشبورد ── */
-.hero-title{font-size:1.22rem; font-weight:700; color:var(--teal-deep)}
-.hero-row{display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap;
-  gap:14px; margin:14px 0 6px}
-.hero-actions{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
-.btn.big{padding:13px 30px; font-size:1.02rem; font-weight:700;
-  box-shadow:0 4px 14px rgba(28,58,55,.18)}
-.kpi{display:flex; gap:12px; flex-wrap:wrap; margin:18px 0 4px}
-.kpi .st{flex:1 1 150px; background:linear-gradient(180deg,#fff,#fbfaf6);
-  border:1px solid var(--line); border-radius:var(--radius); padding:12px 16px}
-.kpi .st b{display:block; font-size:1.6rem; color:var(--teal-deep);
-  font-variant-numeric:tabular-nums; line-height:1.25}
-.kpi .st span{font-size:.8rem; color:var(--muted)}
-
-/* ── فیلترهای جدول زنده ── */
-.filters{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
-.chip{border:1px solid var(--line); background:#fff; color:var(--muted); border-radius:20px;
-  padding:5px 15px; font-size:.82rem; cursor:pointer; font-family:inherit; line-height:1.6}
-.chip:hover{border-color:var(--teal); color:var(--teal-deep)}
-.chip.on{background:var(--teal); border-color:var(--teal); color:#fff}
-table.live tr.hide{display:none}
-table.live td.src .cty{display:inline-block; background:var(--amber-soft); color:var(--amber);
-  border-radius:5px; padding:0 7px; font-size:.72rem; margin-left:6px; direction:ltr}
-table.live td.url a{max-width:330px; display:inline-block; overflow:hidden;
-  text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom}
-.live-bar{display:flex; justify-content:space-between; align-items:center; gap:10px;
-  flex-wrap:wrap; margin-bottom:10px}
-
-/* ── کارت‌های راهنمای جستجو ── */
-.guide-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px}
-.guide-card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
-  padding:15px 17px; transition:border-color .15s, transform .15s}
-.guide-card:hover{border-color:var(--teal); transform:translateY(-2px)}
-.guide-card h3{margin:0 0 6px; font-size:.95rem; color:var(--teal-deep)}
-.guide-card p{margin:0; font-size:.85rem; color:var(--muted); line-height:1.75}
-.kbd{display:inline-block; background:var(--amber-soft); color:var(--amber); border-radius:5px;
-  padding:0 7px; font-size:.78rem; direction:ltr; unicode-bidi:isolate}
-.deflist{margin:0}
-.deflist dt{font-weight:700; color:var(--teal-deep); margin-top:12px; font-size:.92rem}
-.deflist dd{margin:4px 10px 0 0; color:var(--muted); font-size:.87rem; line-height:1.8}
+html{font-size:15px}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Vazirmatn","Segoe UI",Tahoma,sans-serif;direction:rtl;text-align:right;line-height:1.65}
+a{color:var(--brand2);text-decoration:none} a:hover{text-decoration:underline}
+.app-shell{display:flex;min-height:100vh}
+.sidebar{width:260px;background:linear-gradient(180deg,var(--sidebar),#0b1325);color:var(--sidebar-text);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;border-left:1px solid rgba(255,255,255,.04)}
+.brand{display:flex;align-items:center;gap:10px;padding:8px 10px 18px;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,.08)}
+.brand-mark{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#3b82f6,#22c55e);display:flex;align-items:center;justify-content:center;font-weight:800;color:white}
+.brand h1{font-size:1rem;margin:0;color:#fff}.brand .sub{display:block;font-size:.75rem;color:#94a3b8;margin-top:2px}
+.side-nav{display:flex;flex-direction:column;gap:4px;margin-top:14px}
+.side-nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;color:#cbd5e1;text-decoration:none;font-size:.9rem}
+.side-nav a:hover{background:rgba(255,255,255,.06);color:#fff}
+.side-nav a.active{background:rgba(59,130,246,.18);color:#fff;box-shadow:inset 0 0 0 1px rgba(96,165,250,.25)}
+.side-group{margin:14px 8px 6px;font-size:.72rem;color:#7f93ad;text-transform:uppercase;letter-spacing:.04em}
+.main-wrap{flex:1;min-width:0}
+.topbar{background:rgba(255,255,255,.86);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);padding:16px 24px;display:flex;justify-content:space-between;align-items:center;gap:16px;position:sticky;top:0;z-index:5}
+.page-title h2{margin:0;font-size:1.25rem;color:var(--ink)} .page-title p{margin:4px 0 0;color:var(--muted);font-size:.86rem}
+.topbar-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+main{max-width:1440px;margin:0 auto;padding:24px}
+section,.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:18px;box-shadow:var(--shadow)}
+h2{font-size:1rem;color:var(--ink);border-bottom:1px solid var(--line);padding-bottom:10px;margin:0 0 16px}
+h3{margin:0 0 10px;font-size:.95rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:8px 0 0}
+.st,.stat-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.st b,.stat-card .value{display:block;font-size:1.6rem;color:var(--ink);line-height:1.2;margin-bottom:6px}
+.st span,.stat-card .label{color:var(--muted);font-size:.82rem}
+.muted,.hint,.empty{color:var(--muted)} .empty{font-style:normal;padding:10px 0}
+table.files,table.live{width:100%;border-collapse:separate;border-spacing:0;font-size:.88rem}
+table.files th,table.files td,table.live th,table.live td{padding:11px 10px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
+table.files th,table.live th{font-size:.78rem;color:#475569;font-weight:700;background:#f8fafc;border-bottom:1px solid var(--line2);white-space:nowrap}
+table.files tr:hover td,table.live tr:hover td{background:#fafcff}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:.75rem;font-weight:600;background:#f1f5f9;color:#475569}
+.badge.ok{background:var(--ok-bg);color:#166534}.badge.err{background:var(--err-bg);color:#991b1b}.badge.warn{background:var(--warn-bg);color:#92400e}
+.btn,button.btn{display:inline-flex;align-items:center;gap:8px;background:var(--brand);color:#fff;border:1px solid var(--brand);padding:9px 14px;border-radius:10px;font-size:.86rem;cursor:pointer;text-decoration:none;font-family:inherit}
+.btn:hover,button.btn:hover{background:var(--brand2);text-decoration:none}
+.btn2{background:#fff;color:var(--ink);border:1px solid var(--line2)}
+.warn-box,.warn{background:var(--warn-bg);border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:12px 14px;margin-bottom:16px}
+.ok-box,.ok{background:var(--ok-bg);border:1px solid #bbf7d0;color:#166534;border-radius:10px;padding:12px 14px;margin-bottom:16px}
+input,select,textarea{padding:9px 12px;border:1px solid var(--line2);border-radius:10px;background:#fff;color:var(--ink);font-family:inherit;font-size:.88rem}
+input:focus,select:focus,textarea:focus{outline:2px solid #dbeafe;border-color:#93c5fd}
+form.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+form.inline label{display:flex;flex-direction:column;gap:6px;font-size:.8rem;color:var(--muted)}
+.hero-row{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.hero-title{font-size:1.1rem;font-weight:700;color:var(--ink)}
+.live-nums{color:var(--muted);font-size:.85rem}
+.pbar{height:10px;background:#e8eef6;border-radius:999px;overflow:hidden;margin:12px 0}.pbar>span{display:block;height:100%;background:linear-gradient(90deg,var(--brand),#22c55e);border-radius:999px}
+.scroll-y{max-height:420px;overflow:auto}
+code{background:#f1f5f9;padding:2px 6px;border-radius:6px;direction:ltr;display:inline-block}
+/* keep legacy classes working */
+header.top{background:rgba(255,255,255,.9);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);padding:16px 24px;display:block;position:sticky;top:0;z-index:5}
+header.top h1{margin:0 0 10px;font-size:1.2rem}
+header.top nav.side-nav{flex-direction:row;flex-wrap:wrap;gap:6px;margin-top:10px}
+header.top nav.side-nav a{padding:8px 10px;background:#f8fafc;border:1px solid var(--line);color:#334155}
+header.top nav.side-nav a.active{background:var(--brand-soft);color:var(--brand2)}
+header.top .side-group{display:none}
+nav.tabs{display:none}
+.track-switch{display:inline-flex;background:#f1f5f9;border:1px solid var(--line);border-radius:12px;padding:4px;gap:4px;margin-bottom:10px}
+.track-switch a{padding:8px 14px;border-radius:8px;color:var(--muted);font-weight:600;text-decoration:none}
+.track-switch a.active{background:#fff;color:var(--ink);box-shadow:var(--shadow)}
+.applicant-block{border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+@media (max-width: 980px){.app-shell{flex-direction:column}.sidebar{width:100%;height:auto;position:relative}.main-wrap{width:100%}main{padding:16px}.topbar{padding:14px 16px}}
+@media (max-width: 700px){.grid,.kpi{grid-template-columns:1fr 1fr} form.inline{flex-direction:column;align-items:stretch} table.files,table.live{display:block;overflow:auto}}
+@media (max-width: 480px){.grid,.kpi{grid-template-columns:1fr}}
 """
-
-
-def nav_html(active, track=None):
-    """نوار بالا: انتخابگر مسیر + تب‌ها.
-
-    مسیر در ?track= جا می‌ماند تا هر تب با همان مسیر باز شود — یعنی اگر
-    در حال دیدن «تحصیل» هستی و به فایل‌ها یا تنظیمات می‌روی، همان‌جا می‌مانی.
-    """
-    def cls(name):
-        return "active" if name == active else ""
-    t = track_of(track)
-    return f"""<nav class="tabs">
-  <a class="{cls('dashboard')}" href="{with_track('/', t)}">🔴 گزارش زنده</a>
-  <a class="{cls('education')}" href="{with_track('/education', t)}">🎓 تحصیل</a>
-  <a class="{cls('visa')}" href="{with_track('/visa', t)}">🛂 نورد ویزا</a>
-  <a class="{cls('linkedin')}" href="{with_track('/linkedin', t)}">💼 LinkedIn</a>
-  <a class="{cls('yield')}" href="{with_track('/yield', t)}">📈 بازده منابع</a>
-  <a class="{cls('reports')}" href="{with_track('/reports', t)}">📑 گزارش‌ها</a>
-  <a class="{cls('files')}" href="{with_track('/files', t)}">📁 فایل‌ها</a>
-  <a class="{cls('guide')}" href="{with_track('/guide', t)}">🔎 راهنما</a>
-  <a class="{cls('settings')}" href="{with_track('/settings', t)}">⚙️ تنظیمات</a>
-  <a class="{cls('about')}" href="{with_track('/about', t)}">ℹ️ توضیحات</a>
-</nav>"""
 
 
 # آیکون درون‌خطی — بدون فایل جدا، و مرورگر دیگر 404 برای /favicon.ico نمی‌زند
@@ -801,6 +670,361 @@ def track_switch_html(active_track, base_path="/"):
 </div>"""
 
 
+def _esc(v):
+    return html.escape("" if v is None else str(v), quote=True)
+
+
+def _db_call(fn):
+    if not HAS_DB_UI or get_session_factory_for_db is None:
+        raise DatabaseNotReadyError("DB UI components are unavailable. Install dependencies and initialize DB.")
+    SF = get_session_factory_for_db()
+    with SF() as s:
+        return fn(s)
+
+
+def _db_dashboard_block():
+    try:
+        metrics = _db_call(lambda s: db_dashboard_metrics(s))
+    except Exception as e:
+        return f"""<section><h2>🗄️ وضعیت دیتابیس (عملیاتی)</h2>
+        <p class="warn">⚠️ {_esc(str(e))}</p>
+        <p class="hint">برای استفاده روزمره، DB باید آماده باشد. مسیر را با <code>MIGRATIONHUNTER_DB_PATH</code> مشخص کن و سپس <code>python -m alembic upgrade head</code>.</p></section>"""
+    return f"""<section>
+      <h2>🗄️ وضعیت دیتابیس (عملیاتی)</h2>
+      <div class="kpi">
+        <div class="st"><b>{metrics['opportunities']}</b><span>فرصت‌ها</span></div>
+        <div class="st"><b>{metrics['applications']}</b><span>درخواست‌ها</span></div>
+        <div class="st"><b>{metrics['followups_pending']}</b><span>پیگیری pending</span></div>
+        <div class="st"><b>{metrics['followups_unresolved']}</b><span>پیگیری unresolved</span></div>
+        <div class="st"><b>{metrics['followups_overdue']}</b><span>عقب‌افتاده</span></div>
+        <div class="st"><b>{metrics['emails']}</b><span>ایمیل‌ها</span></div>
+      </div>
+      <p class="hint">منبع این بخش دیتابیس است (نه فایل‌های legacy). <a href="/opportunities">فرصت‌ها</a> · <a href="/applications">درخواست‌ها</a> · <a href="/followups">پیگیری‌ها</a></p>
+    </section>"""
+
+
+
+
+def nav_html(active, track=None):
+    """Sidebar navigation (modern shell)."""
+    def cls(name):
+        return "active" if name == active else ""
+    t = track_of(track)
+    return f"""<nav class="side-nav">
+  <div class="side-group">عملیات</div>
+  <a class="{cls('dashboard')}" href="{with_track('/', t)}">📊 داشبورد</a>
+  <a class="{cls('opportunities')}" href="{with_track('/opportunities', t)}">🧭 فرصت‌ها</a>
+  <a class="{cls('applications')}" href="{with_track('/applications', t)}">📨 درخواست‌ها</a>
+  <a class="{cls('followups')}" href="{with_track('/followups', t)}">⏰ پیگیری‌ها</a>
+  <a class="{cls('applicants')}" href="{with_track('/applicants', t)}">👤 متقاضی‌ها</a>
+  <a class="{'active' if active=='matches' else ''}" href="{with_track('/matches', t)}">🎯 Matching</a>
+  <a class="{'active' if active=='sources' else ''}" href="{with_track('/sources', t)}">🧩 Sources</a>
+  <a class="{'active' if active=='automation' else ''}" href="{with_track('/automation', t)}">⚙️ Automation</a>
+  <div class="side-group">ارتباطات</div>
+  <a class="{cls('email')}" href="/email">✉️ Email Workspace</a>
+  <a class="{cls('linkedin')}" href="{with_track('/linkedin', t)}">💼 LinkedIn</a>
+  <div class="side-group">سیستم</div>
+  <a class="{cls('education')}" href="{with_track('/education', t)}">🎓 تحصیل</a>
+  <a class="{cls('visa')}" href="{with_track('/visa', t)}">🛂 مسیر ویزا</a>
+  <a class="{cls('reports')}" href="{with_track('/reports', t)}">📑 گزارش‌ها</a>
+  <a class="{cls('yield')}" href="{with_track('/yield', t)}">📈 بازده منابع</a>
+  <a class="{cls('files')}" href="{with_track('/files', t)}">📁 فایل‌ها</a>
+  <a class="{cls('settings')}" href="{with_track('/settings', t)}">⚙️ تنظیمات</a>
+  <a class="{cls('about')}" href="{with_track('/about', t)}">ℹ️ درباره</a>
+</nav>"""
+
+def page_shell(title: str, subtitle: str, active: str, track: str | None, body: str, message: str | None = None) -> str:
+    t = track_of(track)
+    msg = f'<div class="ok-box">{_esc(message)}</div>' if message else ''
+    nav = nav_html(active, t)
+    return f"""<!doctype html><html lang="fa" dir="rtl"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_esc(title)}</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css">
+<style>{PAGE_STYLE}</style></head>
+<body><div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark">MH</div><div><h1>MigrationHunter</h1><span class="sub">Operational Dashboard</span></div></div>
+    {nav}
+  </aside>
+  <div class="main-wrap">
+    <div class="topbar">
+      <div class="page-title"><h2>{_esc(title)}</h2><p>{_esc(subtitle)}</p></div>
+      <div class="topbar-actions"><span class="badge {'ok' if True else ''}">DB: operational</span><a class="btn btn2" href="{with_track('/', t)}">داشبورد</a></div>
+    </div>
+    <main>{msg}{body}</main>
+  </div>
+</div></body></html>"""
+
+
+def _db_error_html(e, track=None):
+    msg = _esc(str(e))
+    return f"""<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>DB Error</title><style>{PAGE_STYLE}</style></head><body>
+    <header class="top"><div class="hd"><a class="back" href="/">↩ بازگشت</a><h1>خطای دیتابیس</h1></div>{nav_html('dashboard', track)}</header>
+    <main><section><p class="warn">⚠️ {msg}</p>
+    <p class="hint">نمونه: <code>MIGRATIONHUNTER_DB_PATH=... python web_ui.py</code> سپس DB باید با <code>python -m alembic upgrade head</code> آماده شده باشد.</p>
+    </section></main></body></html>"""
+
+
+def render_applicants_db(track=None, message=None):
+    applicants = _db_call(lambda s: db_list_applicants(s))
+    rows = ''.join(
+        f"<tr><td>{_esc(a['name_fa'] or a['name'])}</td><td>{_esc(a['name'])}</td><td>{_esc(a['id'])}</td><td>{_esc(a.get('email') or '')}</td>"
+        f"<td><a class='btn btn2' href=\"/applications?applicant={_esc(a['id'])}\">درخواست‌ها</a> <a class='btn btn2' href=\"/followups?applicant={_esc(a['id'])}\">پیگیری‌ها</a></td></tr>"
+        for a in applicants
+    ) or '<tr><td colspan="5">موردی یافت نشد.</td></tr>'
+    body = f"""<section><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px"><div><h2 style="margin:0">متقاضی‌ها</h2><p class="muted" style="margin:6px 0 0">داده‌ها از دیتابیس عملیاتی خوانده می‌شوند.</p></div><span class="badge">{len(applicants)} متقاضی</span></div>
+    <table class="files"><thead><tr><th>نام</th><th>Name</th><th>Key</th><th>Email</th><th>عملیات</th></tr></thead><tbody>{rows}</tbody></table></section>"""
+    return page_shell('متقاضی‌ها', 'پروفایل و وضعیت متقاضیان مهاجرت', 'applicants', track, body, message)
+
+
+def render_opportunities_db(track=None, message=None, country='', q='', source='', otype='', vstatus='', min_score=''):
+    min_score_i = None
+    try:
+        min_score_i = int(min_score) if str(min_score).strip() else None
+    except Exception:
+        min_score_i = None
+    data = _db_call(lambda s: db_list_opportunities(s, country=country or None, track=otype or None, source=source or None, q=q or None, status=vstatus or None, min_score=min_score_i, limit=300))
+    sources = []
+    try:
+        sources = _db_call(lambda s: db_list_sources(s, track=otype or None, enabled_only=True))
+    except Exception:
+        sources = []
+    source_opts = '<option value="">انتخاب منبع فعال...</option>' + ''.join(
+        f'<option value="{_esc(sv["source_key"])}">{_esc(sv["name"])} [{_esc(sv["track"])}/{_esc(sv.get("country_code") or "")}]</option>'
+        for sv in sources[:500]
+    )
+    rows = []
+    for o in data:
+        title = _esc(o['title'])
+        link = f"<a href=\"{_esc(o['url'])}\" target=\"_blank\" rel=\"noopener noreferrer\">{title}</a>" if o.get('url') else title
+        st = _esc(o.get('status') or '')
+        badge = 'ok' if st in ('VERIFIED','ACTIONABLE') else ('warn' if st in ('NEEDS_REVIEW','PORTAL_ONLY','RAW','observed','active') else ('err' if st in ('REJECTED','EXPIRED','CLOSED') else ''))
+        score = o.get('score')
+        miss = o.get('missing') or []
+        miss_txt = _esc(', '.join(miss[:3])) if miss else '<span class="muted">-</span>'
+        rows.append(f"<tr><td>{link}</td><td>{_esc(o.get('type') or '')}</td><td>{_esc(o.get('country') or '')}</td><td>{_esc(o.get('source') or '')}</td><td><span class='badge {badge}'>{st}</span></td><td>{'' if score is None else _esc(score)}</td><td>{miss_txt}</td><td>{_esc((o.get('last_seen_at') or '')[:19])}</td></tr>")
+    body_rows = ''.join(rows) or '<tr><td colspan="8">موردی یافت نشد.</td></tr>'
+    status_opts = ''.join(f"<option value='{x}' {'selected' if vstatus==x else ''}>{x}</option>" for x in ['','RAW','NEEDS_REVIEW','VERIFIED','ACTIONABLE','PORTAL_ONLY','EXPIRED','CLOSED','REJECTED','active','observed'])
+    body = f'''
+    <section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:end">
+      <div><h2 style="margin:0">فرصت‌ها</h2><p class="muted" style="margin:6px 0 0">فرصت‌ها از DB؛ وضعیت/امتیاز اعتبارسنجی برای تفکیک آگهی واقعی از صفحه عمومی.</p></div>
+      <span class="badge">{len(data)} نتیجه</span></div>
+      <details style="margin:14px 0"><summary class="btn btn2" style="cursor:pointer;list-style:none">🔥 Crawl با Firecrawl (کنترل‌شده)</summary>
+        <form method="post" action="/crawl/firecrawl" class="inline" style="margin-top:12px">
+          <label>منبع<select name="source_key" required>{source_opts}</select></label>
+          <label>حالت<select name="mode"><option value="scrape">scrape (تک صفحه)</option><option value="crawl">crawl (محدود)</option></select></label>
+          <label>Limit<input name="limit" value="3" style="max-width:90px"></label>
+          <button class="btn" type="submit">اجرای Crawl</button>
+        </form>
+        <p class="muted" style="margin-top:8px">فقط یک منبع فعال. limit کوچک. کلید API نمایش داده نمی‌شود.</p>
+      </details>
+      <form method="get" action="/opportunities" class="inline" style="margin-bottom:12px">
+        <label>جستجو<input name="q" placeholder="عنوان..." value="{_esc(q)}"></label>
+        <label>کشور<input name="country" placeholder="FI" value="{_esc(country)}" style="max-width:100px"></label>
+        <label>نوع<input name="otype" placeholder="job/education" value="{_esc(otype)}" style="max-width:130px"></label>
+        <label>وضعیت اعتبار<select name="vstatus">{status_opts}</select></label>
+        <label>حداقل امتیاز<input name="min_score" value="{_esc(min_score)}" style="max-width:90px"></label>
+        <button class="btn" type="submit">فیلتر</button>
+      </form>
+      <form method="post" action="/opportunities/validate" class="inline" style="margin-bottom:12px"><input type="hidden" name="vstatus" value="{_esc(vstatus)}"><button class="btn btn2" type="submit">اعتبارسنجی فرصت‌های موجود (batch)</button></form>
+      <div class="scroll-y"><table class="files"><thead><tr><th>عنوان</th><th>نوع</th><th>کشور</th><th>منبع</th><th>وضعیت</th><th>امتیاز</th><th>نواقص</th><th>آخرین مشاهده</th></tr></thead><tbody>{body_rows}</tbody></table></div>
+    </section>'''
+    return page_shell('فرصت‌ها', 'مدیریت و بررسی فرصت‌های شغلی/تحصیلی', 'opportunities', track, body, message)
+
+
+
+def render_applications_db(track=None, message=None, applicant=''):
+    data = _db_call(lambda s: db_list_applications(s, applicant_key=applicant or None, limit=300))
+    rows = []
+    for a in data:
+        status = a.get('status') or ''
+        opts = ''.join(f'<option value="{sv}" {"selected" if sv==status else ""}>{sv}</option>' for sv in ["draft","sent","replied","follow_up","interview","offer","rejected","closed","unknown"])
+        badge='ok' if status in ('sent','replied','offer','interview') else ('warn' if status in ('follow_up','draft') else '')
+        rows.append("<tr><td>"+_esc(a.get('external_ref') or '')+"</td><td>"+_esc(a.get('applicant') or '')+"</td><td><span class='badge "+badge+"'>"+_esc(status)+"</span></td><td>"+_esc((a.get('applied_at') or '')[:19])+"</td><td>"+_esc('linked' if a.get('opportunity_id') else 'no link')+"</td><td>"
+            +"<form method='post' action='/applications/status' class='inline'><input type='hidden' name='id' value='"+_esc(a['id'])+"'><input type='hidden' name='applicant_filter' value='"+_esc(applicant)+"'><select name='status'>"+opts+"</select><button class='btn btn2' type='submit'>ذخیره</button></form></td></tr>")
+    body_rows = ''.join(rows) or '<tr><td colspan="6">موردی یافت نشد.</td></tr>'
+    body = '''
+    <section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:end">
+      <div><h2 style="margin:0">درخواست‌ها</h2><p class="muted" style="margin:6px 0 0">وضعیت درخواست‌های واقعی از دیتابیس عملیاتی.</p></div>
+      <span class="badge">''' + str(len(data)) + r''' درخواست</span></div>
+      <form method="get" action="/applications" class="inline" style="margin:14px 0"><label>Applicant key<input name="applicant" value="''' + _esc(applicant) + r'''"></label><button class="btn" type="submit">فیلتر</button></form>
+      <div class="scroll-y"><table class="files"><thead><tr><th>Ref</th><th>متقاضی</th><th>وضعیت</th><th>تاریخ</th><th>Opportunity</th><th>تغییر وضعیت</th></tr></thead><tbody>''' + body_rows + r'''</tbody></table></div>
+    </section>'''
+    return page_shell('درخواست‌ها', 'پیگیری وضعیت درخواست‌های ارسال‌شده', 'applications', track, body, message)
+
+def render_followups_db(track=None, message=None, applicant='', status=''):
+    data = _db_call(lambda s: db_list_followups(s, status=status or None, overdue_only=False, limit=400))
+    if applicant:
+        data = [d for d in data if (d.get('applicant_key') or '') == applicant]
+    rows = []
+    for f in data:
+        due = f.get('due_at') or ''
+        st = f.get('status') or ''
+        badge = 'ok' if st=='completed' else ('warn' if st in ('pending','unresolved') else '')
+        action = '' if st=='completed' else f"<form method='post' action='/followups/complete' style='display:inline'><input type='hidden' name='id' value='{_esc(f['id'])}'><input type='hidden' name='applicant' value='{_esc(applicant)}'><input type='hidden' name='status' value='{_esc(status)}'><button class='btn btn2' type='submit'>انجام شد</button></form>"
+        rows.append(f"<tr><td>{_esc(f.get('title') or '')}</td><td>{_esc(f.get('applicant') or '(unresolved)')}</td><td><span class='badge {badge}'>{_esc(st)}</span></td><td>{_esc(due[:19])}</td><td>{_esc(f.get('legacy_ref') or '')}</td><td>{action}</td></tr>")
+    body_rows = ''.join(rows) or '<tr><td colspan="6">موردی یافت نشد.</td></tr>'
+    applicants = []
+    try:
+        applicants = _db_call(lambda s: db_list_applicants(s))
+    except Exception:
+        applicants = []
+    app_opts = '<option value="">(بدون متقاضی)</option>' + ''.join(f'<option value="{_esc(a["id"])}">{_esc(a["name_fa"] or a["name"])}</option>' for a in applicants)
+    body = f'''
+    <section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:end">
+      <div><h2 style="margin:0">پیگیری‌ها</h2><p class="muted" style="margin:6px 0 0">پیگیری‌های باز/معوق/انجام‌شده از دیتابیس عملیاتی.</p></div>
+      <span class="badge">{len(data)} مورد</span></div>
+      <form method="get" action="/followups" class="inline" style="margin:14px 0">
+        <label>Applicant key<input name="applicant" value="{_esc(applicant)}"></label>
+        <label>وضعیت<select name="status"><option value="">همه</option><option value="pending" {'selected' if status=='pending' else ''}>pending</option><option value="unresolved" {'selected' if status=='unresolved' else ''}>unresolved</option><option value="completed" {'selected' if status=='completed' else ''}>completed</option></select></label>
+        <button class="btn" type="submit">فیلتر</button>
+      </form>
+      <details style="margin:10px 0"><summary class="btn btn2" style="cursor:pointer;list-style:none">➕ افزودن پیگیری</summary>
+        <form method="post" action="/followups/add" class="inline" style="margin-top:10px">
+          <label>عنوان<input name="title" required></label>
+          <label>Due date<input name="due_date" placeholder="YYYY-MM-DD"></label>
+          <label>Applicant<select name="applicant_key">{app_opts}</select></label>
+          <label>یادداشت<input name="notes"></label>
+          <button class="btn" type="submit">ثبت</button>
+        </form>
+      </details>
+      <div class="scroll-y"><table class="files"><thead><tr><th>عنوان</th><th>متقاضی</th><th>وضعیت</th><th>سررسید</th><th>Legacy</th><th>عملیات</th></tr></thead><tbody>{body_rows}</tbody></table></div>
+    </section>'''
+    return page_shell('پیگیری‌ها', 'مدیریت پیگیری‌های عملیاتی', 'followups', track, body, message)
+
+
+
+def render_opportunity_detail_db(opportunity_id: str, track=None, message=None):
+    d = _db_call(lambda s: db_get_opportunity_detail(s, opportunity_id))
+    if not d:
+        return page_shell('فرصت پیدا نشد', 'جزئیات فرصت', 'opportunities', track, '<section><p class="warn">فرصت پیدا نشد.</p></section>', message)
+    v = d.get('validation') or {}
+    hr = d.get('human_review') or {}
+    evidence_rows = ''.join(f"<tr><td>{_esc(e.get('field'))}</td><td>{_esc(e.get('status'))}</td><td>{_esc(str(e.get('value'))[:180])}</td></tr>" for e in (v.get('evidence') or [])) or '<tr><td colspan=3>شواهد ثبت نشده.</td></tr>'
+    missing = ', '.join(v.get('missing_fields') or []) or '-'
+    reasons = ''.join(f"<li>{_esc(x)}</li>" for x in (v.get('reasons') or [])) or '<li>-</li>'
+    hist_rows = ''.join(f"<tr><td>{_esc((h.get('at') or '')[:19])}</td><td>{_esc(h.get('actor'))}</td><td>{_esc(h.get('old_status'))}</td><td>{_esc(h.get('new_status'))}</td><td>{_esc(h.get('score'))}</td><td>{_esc(', '.join(h.get('missing_fields') or [])[:120])}</td></tr>" for h in reversed(d.get('validation_history') or [])) or '<tr><td colspan=6>تاریخچه‌ای ثبت نشده.</td></tr>'
+    src_rows = ''.join(f"<tr><td>{_esc(sv.get('source_name'))}</td><td>{_esc(sv.get('source_key'))}</td><td>{('<a href=\"'+_esc(sv.get('source_url'))+'\" target=\"_blank\">link</a>') if sv.get('source_url') else '-'}</td><td>{_esc(sv.get('last_seen_at') or '')[:19]}</td></tr>" for sv in (d.get('sources') or [])) or '<tr><td colspan=4>منبعی ثبت نشده.</td></tr>'
+    snap_rows = ''.join(f"<tr><td>{_esc((snp.get('observed_at') or '')[:19])}</td><td>{_esc(snp.get('change_type'))}</td><td>{_esc(snp.get('status'))}</td><td>{_esc(snp.get('title') or '')}</td></tr>" for snp in (d.get('snapshots') or [])) or '<tr><td colspan=4>Snapshot ثبت نشده.</td></tr>'
+    app_rows = ''.join(f"<tr><td>{_esc(a.get('external_ref') or a.get('id')[:8])}</td><td>{_esc(a.get('status'))}</td><td>{_esc((a.get('applied_at') or '')[:19])}</td><td><a class='btn btn2' href='/applications?applicant='>مشاهده</a></td></tr>" for a in (d.get('applications') or [])) or '<tr><td colspan=4>درخواستی لینک نشده.</td></tr>'
+    title_link = f"<a href=\"{_esc(d.get('url'))}\" target=\"_blank\" rel=\"noopener noreferrer\">{_esc(d.get('url'))}</a>" if d.get('url') else '-'
+    status = d.get('status') or ''
+    badge = 'ok' if status in ('VERIFIED','ACTIONABLE') else ('warn' if status in ('NEEDS_REVIEW','PORTAL_ONLY','RAW') else ('err' if status in ('REJECTED','EXPIRED','CLOSED') else ''))
+    body = f"""
+    <section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div><h2 style="margin:0">{_esc(d.get('title'))}</h2><p class="muted">{_esc(d.get('organization') or 'کارفرما نامشخص')} · {_esc(d.get('country') or '-')} · {_esc(d.get('type') or '-')}</p></div>
+      <div><span class="badge {badge}">{_esc(status)}</span> <span class="badge">score: {_esc(v.get('score','-'))}</span></div>
+    </div>
+    <p><strong>URL:</strong> {title_link}</p>
+    <p><strong>Location:</strong> {_esc(d.get('location') or '-')} | <strong>Posted:</strong> {_esc((d.get('posted_at') or '')[:19]) or '-'} | <strong>Deadline:</strong> {_esc((d.get('deadline_at') or '')[:19]) or '-'}</p>
+    <p><strong>Missing:</strong> {_esc(missing)}</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+      <form method="post" action="/opportunities/validate_one"><input type="hidden" name="id" value="{_esc(d['id'])}"><button class="btn btn2" type="submit">اعتبارسنجی مجدد</button></form>
+      <form method="post" action="/opportunities/review" class="inline"><input type="hidden" name="id" value="{_esc(d['id'])}"><input type="hidden" name="decision" value="VERIFIED"><input name="actor" placeholder="reviewer" value="human" style="max-width:120px"><input name="reason" placeholder="reason (optional)" style="min-width:220px"><button class="btn" type="submit">تأیید انسانی</button></form>
+      <form method="post" action="/opportunities/review" class="inline"><input type="hidden" name="id" value="{_esc(d['id'])}"><input type="hidden" name="decision" value="REJECTED"><input name="actor" placeholder="reviewer" value="human" style="max-width:120px"><input name="reason" placeholder="reason" style="min-width:220px"><button class="btn btn2" type="submit">رد انسانی</button></form>
+    </div>
+    <div class="warn"><strong>Human review:</strong> {_esc(hr.get('decision') or 'none')} {_esc(hr.get('actor') or '')} {_esc((hr.get('at') or '')[:19])} {_esc(hr.get('reason') or '')}</div>
+    </section>
+    <section><h2>شواهد اعتبارسنجی</h2><ul>{reasons}</ul>
+    <table class="files"><thead><tr><th>Field</th><th>Status</th><th>Value</th></tr></thead><tbody>{evidence_rows}</tbody></table></section>
+    <section><h2>Sources / Provenance</h2><table class="files"><thead><tr><th>Source</th><th>Key</th><th>URL</th><th>Last seen</th></tr></thead><tbody>{src_rows}</tbody></table></section>
+    <section><h2>Snapshots / Change History</h2><table class="files"><thead><tr><th>Observed</th><th>Change</th><th>Status</th><th>Title</th></tr></thead><tbody>{snap_rows}</tbody></table></section>
+    <section><h2>Validation History</h2><table class="files"><thead><tr><th>At</th><th>Actor</th><th>Old</th><th>New</th><th>Score</th><th>Missing</th></tr></thead><tbody>{hist_rows}</tbody></table></section>
+    <section><h2>Applications</h2><table class="files"><thead><tr><th>Ref</th><th>Status</th><th>Applied at</th><th>Link</th></tr></thead><tbody>{app_rows}</tbody></table></section>
+    <section><h2>Description (evidence text)</h2><pre style="white-space:pre-wrap;background:#fff;border:1px solid #eee;padding:12px;border-radius:8px;max-height:280px;overflow:auto">{_esc((d.get('description') or '')[:8000])}</pre></section>
+    """
+    return page_shell('جزئیات فرصت', 'شواهد، اعتبارسنجی و تاریخچه', 'opportunities', track, body, message)
+
+
+def render_applicant_detail_db(applicant_key: str, track=None, message=None):
+    d = _db_call(lambda s: db_get_applicant_detail(s, applicant_key))
+    if not d:
+        return page_shell('متقاضی پیدا نشد', 'جزئیات متقاضی', 'applicants', track, '<section><p class="warn">متقاضی پیدا نشد.</p></section>', message)
+    prof_rows = ''.join(f"<tr><td>{_esc(p.get('label'))}</td><td>{_esc(p.get('headline'))}</td><td>{_esc(p.get('profession'))}</td><td>{_esc(p.get('location'))}</td><td>{_esc('yes' if p.get('is_current') else '')}</td></tr>" for p in d.get('profiles') or []) or '<tr><td colspan=5>پروفایل ساخت‌یافته‌ای ثبت نشده.</td></tr>'
+    app_rows = ''.join(f"<tr><td>{_esc(a.get('external_ref') or a.get('id')[:8])}</td><td>{_esc(a.get('status'))}</td><td>{_esc((a.get('applied_at') or '')[:19])}</td></tr>" for a in d.get('applications') or []) or '<tr><td colspan=3>درخواستی نیست.</td></tr>'
+    f_rows = ''.join(f"<tr><td>{_esc(f.get('title'))}</td><td>{_esc(f.get('status'))}</td><td>{_esc((f.get('due_at') or '')[:19])}</td></tr>" for f in d.get('followups') or []) or '<tr><td colspan=3>پیگیری‌ای نیست.</td></tr>'
+    e_rows = ''.join(f"<tr><td>{_esc(e.get('direction'))}</td><td>{_esc(e.get('from') or '')}</td><td>{_esc(e.get('to') or '')}</td><td>{_esc(e.get('subject') or '')}</td><td>{_esc(e.get('classification') or e.get('status') or '')}</td></tr>" for e in d.get('emails') or []) or '<tr><td colspan=5>ایمیلی لینک نشده.</td></tr>'
+    aliases = ', '.join(_esc(a.get('alias_key')) for a in d.get('aliases') or []) or '-'
+    body = f"""
+    <section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">{_esc(d.get('name_fa') or d.get('name'))}</h2><p class="muted">{_esc(d.get('name'))} · key: {_esc(d.get('id'))}</p></div>
+      <div><a class="btn btn2" href="/matches?applicant={_esc(d.get('id'))}">مشاهده Matchها</a></div></div>
+      <p><strong>Email:</strong> {_esc(d.get('email') or '-')} | <strong>Phone:</strong> {_esc(d.get('phone') or '-')} | <strong>Active:</strong> {_esc(d.get('is_active'))}</p>
+      <p><strong>Aliases:</strong> {aliases}</p>
+    </section>
+    <section><h2>Profiles</h2><table class="files"><thead><tr><th>Label</th><th>Headline</th><th>Profession</th><th>Location</th><th>Current</th></tr></thead><tbody>{prof_rows}</tbody></table></section>
+    <section><h2>Applications</h2><table class="files"><thead><tr><th>Ref</th><th>Status</th><th>Applied</th></tr></thead><tbody>{app_rows}</tbody></table></section>
+    <section><h2>Follow-ups</h2><table class="files"><thead><tr><th>Title</th><th>Status</th><th>Due</th></tr></thead><tbody>{f_rows}</tbody></table></section>
+    <section><h2>Emails</h2><table class="files"><thead><tr><th>Dir</th><th>From</th><th>To</th><th>Subject</th><th>Status/Class</th></tr></thead><tbody>{e_rows}</tbody></table></section>
+    """
+    return page_shell('جزئیات متقاضی', 'پروفایل، درخواست‌ها، پیگیری‌ها و ایمیل‌ها', 'applicants', track, body, message)
+
+
+def render_sources_db(track=None, message=None):
+    rows_data = _db_call(lambda s: db_list_sources_summary(s))
+    rows = ''.join(f"<tr><td>{_esc(r.get('name'))}</td><td>{_esc(r.get('track'))}</td><td>{_esc(r.get('country_code') or '')}</td><td>{_esc(r.get('base_url') or '')}</td><td>{_esc('yes' if r.get('enabled') else 'no')}</td><td>{_esc(r.get('trust_score') if r.get('trust_score') is not None else '-')}</td><td>{_esc(r.get('opportunity_links'))}</td></tr>" for r in rows_data) or '<tr><td colspan=7>منبعی یافت نشد.</td></tr>'
+    body = f"""<section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">Source Governance</h2><p class="muted">وضعیت منابع از DB (read-only summary).</p></div><span class="badge">{len(rows_data)} منبع</span></div>
+    <table class="files"><thead><tr><th>Name</th><th>Track</th><th>Country</th><th>Base URL</th><th>Enabled</th><th>Trust</th><th>Opportunity Links</th></tr></thead><tbody>{rows}</tbody></table></section>"""
+    return page_shell('منابع', 'حاکمیت و کیفیت منابع', 'sources', track, body, message)
+
+
+def render_matches_db(track=None, applicant='', message=None):
+    from db.matching import compute_and_store_matches
+    def _load(s):
+        # show existing matches
+        from db.models import Match, Applicant, Opportunity
+        q = select(Match, Applicant, Opportunity).join(Applicant, Applicant.id==Match.applicant_id).join(Opportunity, Opportunity.id==Match.opportunity_id)
+        if applicant:
+            q = q.where(Applicant.applicant_key==applicant)
+        q = q.order_by(Match.score.desc()).limit(300)
+        rows = s.execute(q).all()
+        out = []
+        for m,a,o in rows:
+            r = m.reasons_json or {}
+            out.append({
+                'applicant': a.display_name,
+                'applicant_key': a.applicant_key,
+                'opportunity_id': o.id,
+                'title': o.title,
+                'country': o.country_code,
+                'status': o.status,
+                'score': m.score,
+                'recommendation': m.status,
+                'confidence': r.get('confidence'),
+                'blockers': r.get('blockers') or [],
+                'gaps': r.get('gaps') or [],
+            })
+        return out
+    data = _db_call(_load)
+    rows = ''.join(f"<tr><td>{_esc(r.get('applicant'))}</td><td><a href='/opportunity?id={_esc(r.get('opportunity_id'))}'>{_esc((r.get('title') or '')[:90])}</a></td><td>{_esc(r.get('country') or '')}</td><td>{_esc(r.get('status') or '')}</td><td>{_esc(int(r.get('score') or 0))}</td><td>{_esc(r.get('recommendation') or '')}</td><td>{_esc(r.get('confidence') or '')}</td><td>{_esc(' | '.join((r.get('blockers') or r.get('gaps') or [])[:2])[:140])}</td></tr>" for r in data) or '<tr><td colspan=8>مچ‌ای ثبت نشده. از دکمه محاسبه استفاده کنید.</td></tr>'
+    body = f"""
+    <section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">Matching (MVP)</h2><p class="muted">تطبیق rule-based و explainable. Unknown به معنی تایید نیست.</p></div>
+      <form method="post" action="/matches/run" class="inline"><input name="applicant" placeholder="applicant key (optional)" value="{_esc(applicant)}"><button class="btn" type="submit">محاسبه/به‌روزرسانی Matchها</button></form>
+    </div>
+    <div class="warn">این امتیاز فقط اولویت‌بندی است؛ ارسال/تأیید نهایی نیازمند بررسی انسانی و شواهد است.</div>
+    <table class="files" style="margin-top:10px"><thead><tr><th>Applicant</th><th>Opportunity</th><th>Country</th><th>Opp Status</th><th>Score</th><th>Recommendation</th><th>Confidence</th><th>Blockers/Gaps</th></tr></thead><tbody>{rows}</tbody></table></section>
+    """
+    return page_shell('Matching', 'تطبیق متقاضی با فرصت', 'matches', track, body, message)
+
+def render_automation_db(track=None, message=None):
+    from db.automation import get_status, list_runs
+    st = get_status()
+    runs = list_runs(30)
+    rows = ''.join(f"<tr><td>{_esc((r.get('started_at') or '')[:19])}</td><td>{_esc((r.get('finished_at') or '')[:19])}</td><td>{_esc(r.get('actor'))}</td><td>{_esc('ok' if r.get('ok') else 'error')}</td><td><pre style='white-space:pre-wrap;margin:0'>{_esc(str(r.get('steps') or r.get('error') or '')[:500])}</pre></td></tr>" for r in runs) or '<tr><td colspan=5>هنوز اجرایی ثبت نشده.</td></tr>'
+    paused = st.get('paused')
+    body = f"""
+    <section><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><h2 style="margin:0">Automation (Safe MVP)</h2><p class="muted">فقط کارهای امن: validation، matching refresh، شمارش overdue follow-ups. هیچ ارسال ایمیل/ثبت درخواست/تأیید خودکار انجام نمی‌شود.</p></div>
+      <div><span class='badge {'warn' if paused else 'ok'}'>{'PAUSED' if paused else 'ACTIVE'}</span></div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+      <form method="post" action="/automation/run"><button class="btn" type="submit">اجرای دستی کارهای امن</button></form>
+      <form method="post" action="/automation/pause"><input type="hidden" name="paused" value="{'0' if paused else '1'}"><button class="btn btn2" type="submit">{'Resume' if paused else 'Pause'}</button></form>
+    </div>
+    <p class="muted">Last run: {_esc((st.get('last_run') or {}).get('finished_at') if st.get('last_run') else '-')} | Runs: {_esc(st.get('runs_count'))} | Lock: {_esc(st.get('lock_exists'))}</p>
+    <table class="files"><thead><tr><th>Started</th><th>Finished</th><th>Actor</th><th>Status</th><th>Steps/Error</th></tr></thead><tbody>{rows}</tbody></table>
+    </section>"""
+    return page_shell('Automation', 'اجرای امن و تاریخچه Run', 'automation', track, body, message)
 def render_yield():
     """تب آمار: کدام منبع‌ها واقعاً آگهی می‌دهند؟ (بر اساس SOURCE_YIELD_HISTORY.json)"""
     stats = {}
@@ -972,8 +1196,9 @@ def render_index(track=None, message=None):
 
     msg_html = f'<div class="warn">{html.escape(message)}</div>' if message else ""
 
+    db_block = _db_dashboard_block()
     return f"""<!doctype html>
-<html lang="fa"><head>
+<html lang="fa" dir="rtl"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Migration Hunter — {mt['emoji']} {mt['label']}</title>
@@ -981,22 +1206,29 @@ def render_index(track=None, message=None):
 <style>{PAGE_STYLE}</style>
 </head>
 <body>
-<header class="top">
-  <h1>🧭 Migration Hunter</h1>
-  {nav_html('dashboard', t)}
-</header>
-<main>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark">MH</div><div><h1>MigrationHunter</h1><span class="sub">Operational Dashboard</span></div></div>
+    {nav_html('dashboard', t)}
+  </aside>
+  <div class="main-wrap">
+    <div class="topbar">
+      <div class="page-title"><h2>داشبورد عملیاتی</h2><p>نمای کلی وضعیت فرصت‌ها، درخواست‌ها، پیگیری‌ها و اجرای پایپ‌لاین</p></div>
+      <div class="topbar-actions"><span class="badge ok">DB متصل</span><a class="btn btn2" href="/email">Email Workspace</a></div>
+    </div>
+    <main>
   {msg_html}
+  {db_block}
   <section>
     {track_switch_html(t, '/')}
 
     <div class="hero-row">
       <div>
-        <div class="hero-title">🔴 گزارش لحظه‌ای — {mt['emoji']} {mt['label']}</div>
-        <div class="hint">یک دکمه، کل مسیر؛ هر آدرسی که همین حالا بررسی می‌شود لحظه‌ای همین‌جا می‌آید.</div>
+        <div class="hero-title">گزارش لحظه‌ای — {mt['emoji']} {mt['label']}</div>
+        <div class="hint">اجرای پایپ‌لاین و مشاهده زنده بررسی منابع.</div>
       </div>
       <div class="hero-actions">
-        <button class="btn big" id="runBtn" onclick="startRun()">▶ اجرای {mt['label']}</button>
+        <button class="btn" id="runBtn" onclick="startRun()">▶ اجرای {mt['label']}</button>
         <span class="live-nums" id="liveCounter"></span>
       </div>
     </div>
@@ -1079,7 +1311,9 @@ def render_index(track=None, message=None):
   <footer style="text-align:center; padding:30px 0 10px; color:var(--muted); font-size:.8rem; border-top:1px solid var(--line); margin-top:30px">
     MigrationHunter · {mt['emoji']} {mt['label']} · آخرین به‌روزرسانی: {datetime.now().strftime("%Y-%m-%d %H:%M")}
   </footer>
-</main>
+    </main>
+  </div>
+</div>
 
 <script>
 const TRACK = {json.dumps(t)};
@@ -3128,6 +3362,83 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/guide":
             trk = (qs.get("track") or [None])[0]
             self._send(render_guide(track=trk))
+        elif parsed.path == "/applicants":
+            try:
+                self._send(render_applicants_db(track=track, message=(qs.get("msg") or [None])[0]))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/opportunities":
+            try:
+                self._send(render_opportunities_db(
+                    track=track,
+                    message=(qs.get("msg") or [None])[0],
+                    country=(qs.get("country") or [""])[0],
+                    q=(qs.get("q") or [""])[0],
+                    source=(qs.get("source") or [""])[0],
+                    otype=(qs.get("otype") or [""])[0],
+                    vstatus=(qs.get("vstatus") or [""])[0],
+                    min_score=(qs.get("min_score") or [""])[0],
+                ))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/applications":
+            try:
+                self._send(render_applications_db(
+                    track=track,
+                    message=(qs.get("msg") or [None])[0],
+                    applicant=(qs.get("applicant") or [""])[0],
+                ))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/followups":
+            try:
+                self._send(render_followups_db(
+                    track=track,
+                    message=(qs.get("msg") or [None])[0],
+                    applicant=(qs.get("applicant") or [""])[0],
+                    status=(qs.get("status") or [""])[0],
+                ))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/email":
+            try:
+                from db.email_web import render_email_dashboard
+                self._send(_db_call(lambda s: render_email_dashboard(s, (qs.get('msg') or [None])[0])))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/email/inbox":
+            try:
+                from db.email_web import render_inbox
+                self._send(_db_call(lambda s: render_inbox(s, (qs.get('msg') or [None])[0])))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/email/drafts":
+            try:
+                from db.email_web import render_drafts
+                self._send(_db_call(lambda s: render_drafts(s, (qs.get('msg') or [None])[0])))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/email/sent":
+            try:
+                from db.email_web import render_sent
+                self._send(_db_call(lambda s: render_sent(s, (qs.get('msg') or [None])[0])))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/email/templates":
+            try:
+                from db.email_web import render_templates
+                from db.email_service import ensure_default_templates
+                self._send(_db_call(lambda s: (ensure_default_templates(s), render_templates(s, (qs.get('msg') or [None])[0]))[1]))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/email/settings":
+            try:
+                from db.email_web import render_settings as render_email_settings
+                self._send(_db_call(lambda s: render_email_settings(s, (qs.get('msg') or [None])[0])))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/crawl/firecrawl":
+            self._redirect('/opportunities?msg=' + quote('Crawl فقط از طریق فرم POST انجام می‌شود.'))
         elif parsed.path == "/reports":
             aid = (qs.get("applicant") or [None])[0]
             msg = (qs.get("msg") or [None])[0]
@@ -3155,6 +3466,15 @@ class Handler(BaseHTTPRequestHandler):
             fn = f"Report_{aid}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
             wb.save(os.path.join(DASHBOARD_DIR, fn))
             self._redirect(f"/file?path=dashboard/{fn}")
+        elif parsed.path == "/health":
+            try:
+                def _h(sess):
+                    from db.services import dashboard_metrics
+                    return dashboard_metrics(sess)
+                metrics = _db_call(_h)
+                self._send(json.dumps({"ok": True, "metrics": metrics}, ensure_ascii=False), content_type="application/json")
+            except Exception as e:
+                self._send(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False), content_type="application/json", status=503)
         elif parsed.path == "/run-status":
             self._send(json.dumps(run_state), content_type="application/json")
         elif parsed.path == "/file":
@@ -3180,6 +3500,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw_path = urlparse(self.path).path
+        required_token = os.getenv('MIGRATIONHUNTER_UI_TOKEN', '').strip()
+        if required_token:
+            supplied = self.headers.get('X-MH-Token', '').strip()
+            if not supplied:
+                supplied = (parse_qs(urlparse(self.path).query).get('token') or [''])[0].strip()
+            if supplied != required_token:
+                self._send(json.dumps({'ok': False, 'error': 'unauthorized'}), content_type='application/json', status=401)
+                return
         if raw_path == "/run":
             with run_lock:
                 already_running = run_state["running"]
@@ -3189,6 +3517,202 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=run_pipeline_background,
                                  args=(track,), daemon=True).start()
             self._send(json.dumps({"ok": True}), content_type="application/json")
+
+        elif raw_path == "/applications/status":
+            f = self._read_form()
+            app_id = (f.get("id") or "").strip()
+            status = (f.get("status") or "").strip().lower()
+            applicant_filter = (f.get("applicant_filter") or "").strip()
+            try:
+                ok = _db_call(lambda s: db_update_application_status(s, app_id, status))
+                msg = "وضعیت درخواست به‌روزرسانی شد." if ok else "درخواست پیدا نشد."
+            except Exception as e:
+                msg = f"خطا: {e}"
+            q = f"?applicant={quote(applicant_filter)}&msg={quote(msg)}" if applicant_filter else f"?msg={quote(msg)}"
+            self._redirect("/applications" + q)
+
+        elif raw_path == "/followups/complete":
+            f = self._read_form()
+            fid = (f.get("id") or "").strip()
+            applicant = (f.get("applicant") or "").strip()
+            status = (f.get("status") or "").strip()
+            try:
+                ok = _db_call(lambda s: db_complete_followup(s, fid))
+                msg = "پیگیری انجام‌شده ثبت شد." if ok else "پیگیری پیدا نشد."
+            except Exception as e:
+                msg = f"خطا: {e}"
+            self._redirect(f"/followups?applicant={quote(applicant)}&status={quote(status)}&msg={quote(msg)}")
+
+        elif raw_path == "/followups/add":
+            f = self._read_form()
+            try:
+                _db_call(lambda s: db_add_followup(
+                    s,
+                    title=f.get("title", ""),
+                    due_date=f.get("due_date", ""),
+                    applicant_key=(f.get("applicant_key") or "").strip() or None,
+                    notes=f.get("notes", ""),
+                ))
+                msg = "پیگیری جدید ثبت شد."
+            except Exception as e:
+                msg = f"خطا: {e}"
+            self._redirect("/followups?msg=" + quote(msg))
+
+        elif raw_path == "/email/account/save":
+            f = self._read_form()
+            try:
+                from db.models import EmailAccount
+                def _save(s):
+                    a = EmailAccount(
+                        email_address=(f.get('email_address') or '').strip(),
+                        provider=(f.get('provider') or 'imap_smtp').strip(),
+                        imap_host=(f.get('imap_host') or '').strip() or None,
+                        imap_port=int((f.get('imap_port') or '993').strip() or '993'),
+                        smtp_host=(f.get('smtp_host') or '').strip() or None,
+                        smtp_port=int((f.get('smtp_port') or '587').strip() or '587'),
+                        username=(f.get('username') or '').strip() or None,
+                        password_env_name=(f.get('password_env_name') or '').strip() or None,
+                        sync_enabled=bool(f.get('sync_enabled')),
+                    )
+                    if not a.email_address or not a.password_env_name:
+                        raise ValueError('email and password_env_name are required')
+                    s.add(a); s.commit()
+                _db_call(_save)
+                msg = 'Email account saved.'
+            except Exception as e:
+                msg = f'Error: {e}'
+            self._redirect('/email/settings?msg=' + quote(msg))
+
+        elif raw_path == "/email/sync":
+            f = self._read_form()
+            account_id = (f.get('account_id') or '').strip()
+            try:
+                limit = max(1, min(int((f.get('limit') or '10').strip() or '10'), 50))
+            except Exception:
+                limit = 10
+            try:
+                from db.email_service import sync_account_inbox
+                result = _db_call(lambda s: sync_account_inbox(s, account_id, limit=limit))
+                msg = f"Sync ok: fetched={result['fetched']} new={result['new']} duplicates={result['duplicates']} errors={result['errors']}"
+            except Exception as e:
+                msg = f'Sync error: {e}'
+            self._redirect('/email/settings?msg=' + quote(msg))
+
+        elif raw_path == "/email/draft/save":
+            f = self._read_form()
+            try:
+                from db.models import EmailDraft
+                def _save(s):
+                    d = EmailDraft(
+                        account_id=(f.get('account_id') or '').strip() or None,
+                        applicant_id=(f.get('applicant_id') or '').strip() or None,
+                        application_id=(f.get('application_id') or '').strip() or None,
+                        template_id=(f.get('template_id') or '').strip() or None,
+                        to_email=(f.get('to_email') or '').strip() or None,
+                        cc_emails=(f.get('cc_emails') or '').strip() or None,
+                        subject=(f.get('subject') or '').strip() or None,
+                        body_text=(f.get('body_text') or '').strip() or None,
+                        status='draft',
+                    )
+                    s.add(d); s.commit()
+                _db_call(_save)
+                msg = 'Draft saved.'
+            except Exception as e:
+                msg = f'Error: {e}'
+            self._redirect('/email/drafts?msg=' + quote(msg))
+
+        elif raw_path == "/email/draft/preview":
+            f = self._read_form()
+            draft_id = (f.get('draft_id') or '').strip()
+            try:
+                from db.email_web import render_draft_preview
+                self._send(_db_call(lambda s: render_draft_preview(s, draft_id)))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+
+        elif raw_path == "/email/send":
+            f = self._read_form()
+            draft_id = (f.get('draft_id') or '').strip()
+            approved = (f.get('approve_send') or '').strip().lower() == 'yes'
+            try:
+                from db.email_service import send_draft_smtp
+                # explicit approval required both here and in service
+                result = _db_call(lambda s: send_draft_smtp(s, draft_id, approved=approved))
+                msg = f"Email sent (approved). message_id={result.get('message_id')}"
+            except Exception as e:
+                msg = f'Send blocked/error: {e}'
+            self._redirect('/email/drafts?msg=' + quote(msg))
+
+        elif raw_path == "/opportunities/validate":
+            f = self._read_form()
+            try:
+                from db.opportunity_validation import validate_opportunities
+                result = _db_call(lambda s: validate_opportunities(s, limit=1000))
+                msg = f"Validation done. checked={result['checked']} counts={result['counts']}"
+            except Exception as e:
+                msg = f"Validation error: {e}"
+            self._redirect('/opportunities?msg=' + quote(msg))
+        elif raw_path == "/opportunities/validate_one":
+            f = self._read_form()
+            oid = (f.get('id') or '').strip()
+            msg = ''
+            try:
+                from db.opportunity_validation import apply_validation
+                res = _db_call(lambda s: apply_validation(s, oid, actor='web_ui'))
+                msg = f"اعتبارسنجی انجام شد: {res.get('status')} score={res.get('score')}"
+            except Exception as e:
+                msg = f"خطا در اعتبارسنجی: {e}"
+            self._redirect('/opportunity?id=' + quote(oid) + '&msg=' + quote(msg))
+        elif raw_path == "/opportunities/review":
+            f = self._read_form()
+            oid = (f.get('id') or '').strip()
+            decision = (f.get('decision') or '').strip()
+            actor = (f.get('actor') or 'human').strip() or 'human'
+            reason = (f.get('reason') or '').strip()
+            msg = ''
+            try:
+                from db.opportunity_validation import apply_human_review
+                res = _db_call(lambda s: apply_human_review(s, oid, decision=decision, actor=actor, reason=reason))
+                msg = f"Human review ثبت شد: {res.get('status')}"
+            except Exception as e:
+                msg = f"خطا در ثبت بررسی انسانی: {e}"
+            self._redirect('/opportunity?id=' + quote(oid) + '&msg=' + quote(msg))
+        elif raw_path == "/matches/run":
+            f = self._read_form()
+            applicant = (f.get('applicant') or '').strip() or None
+            msg = ''
+            try:
+                from db.matching import compute_and_store_matches
+                res = _db_call(lambda s: compute_and_store_matches(s, applicant_key=applicant, limit_opportunities=300))
+                msg = f"Matching updated: applicants={res.get('applicants')} opportunities={res.get('opportunities')} created={res.get('created')} updated={res.get('updated')}"
+            except Exception as e:
+                msg = f"خطا در matching: {e}"
+            self._redirect('/matches?applicant=' + quote(applicant or '') + '&msg=' + quote(msg))
+
+        elif raw_path == "/crawl/firecrawl":
+            f = self._read_form()
+            source_key = (f.get("source_key") or "").strip()
+            mode = (f.get("mode") or "scrape").strip()
+            try:
+                limit = int((f.get("limit") or "3").strip() or "3")
+            except Exception:
+                limit = 3
+            limit = max(1, min(limit, 10))
+            if not source_key:
+                self._redirect("/opportunities?msg=" + quote("منبع انتخاب نشده است."))
+                return
+            try:
+                from db.firecrawl_ingest import crawl_source_with_firecrawl
+                def _run(s):
+                    return crawl_source_with_firecrawl(s, source_key=source_key, limit=limit, mode=mode)
+                result = _db_call(_run)
+                msg = f"Firecrawl crawl: source={result['source_key']} created={result['created']} updated={result['updated']} unchanged={result['unchanged']} pages={result['pages_processed']}"
+                if result.get('error'):
+                    msg += f" error={result['error']}"
+            except Exception as e:
+                # do not leak secrets; FirecrawlConfigError message is safe
+                msg = f"Firecrawl error: {e}"
+            self._redirect("/opportunities?msg=" + quote(msg))
 
         elif raw_path == "/linkedin/credentials":
             f = self._read_form()
@@ -3492,6 +4016,21 @@ def main():
     parser = argparse.ArgumentParser(description="Migration Hunter — Web UI")
     parser.add_argument("--port", type=int, default=8877)
     args = parser.parse_args()
+
+    # DB-backed mode is required for operational pages.
+    if HAS_DB_UI and get_session_factory_for_db is not None:
+        try:
+            from db.services import ensure_database_ready
+            db_url = ensure_database_ready()
+            print(f"🗄️ DB ready: {db_url}")
+        except Exception as e:
+            print("❌ Database is not ready.")
+            print(str(e))
+            print("Set MIGRATIONHUNTER_DB_PATH to an initialized DB, or run: python -m alembic upgrade head")
+            sys.exit(2)
+    else:
+        print("❌ DB components unavailable.")
+        sys.exit(2)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"✅ داشبورد آماده است → http://127.0.0.1:{args.port}")
