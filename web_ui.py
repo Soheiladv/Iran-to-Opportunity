@@ -975,6 +975,7 @@ def render_matches_db(track=None, applicant='', message=None):
     def _load(s):
         # show existing matches
         from db.models import Match, Applicant, Opportunity
+        from sqlalchemy import select
         q = select(Match, Applicant, Opportunity).join(Applicant, Applicant.id==Match.applicant_id).join(Opportunity, Opportunity.id==Match.opportunity_id)
         if applicant:
             q = q.where(Applicant.applicant_key==applicant)
@@ -3379,6 +3380,33 @@ class Handler(BaseHTTPRequestHandler):
                     vstatus=(qs.get("vstatus") or [""])[0],
                     min_score=(qs.get("min_score") or [""])[0],
                 ))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/opportunity":
+            try:
+                oid = (qs.get("id") or [""])[0]
+                self._send(render_opportunity_detail_db(oid, track=track, message=(qs.get("msg") or [None])[0]))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/applicant":
+            try:
+                aid = (qs.get("id") or [""])[0]
+                self._send(render_applicant_detail_db(aid, track=track, message=(qs.get("msg") or [None])[0]))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/sources":
+            try:
+                self._send(render_sources_db(track=track, message=(qs.get("msg") or [None])[0]))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/matches":
+            try:
+                self._send(render_matches_db(track=track, applicant=(qs.get("applicant") or [""])[0], message=(qs.get("msg") or [None])[0]))
+            except Exception as e:
+                self._send(_db_error_html(e, track), status=503)
+        elif parsed.path == "/automation":
+            try:
+                self._send(render_automation_db(track=track, message=(qs.get("msg") or [None])[0]))
             except Exception as e:
                 self._send(_db_error_html(e, track), status=503)
         elif parsed.path == "/applications":
